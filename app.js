@@ -211,17 +211,19 @@ async function fetchImages(q) {
   const seen = new Set(S.swipes.filter(s => s.mode === 'image').map(s => s.id));
   const sr = await fetch(`https://api.are.na/v2/search/channels?q=${encodeURIComponent(q)}&per=15`);
   if (!sr.ok) throw new Error('arena ' + sr.status);
-  const chans = shuffle(((await sr.json()).channels || []).filter(c => (c.length || 0) >= 12 && c.status !== 'private')).slice(0, 4);
+  const chans = shuffle(((await sr.json()).channels || []).filter(c => (c.length || 0) >= 8 && c.status !== 'private')).slice(0, 5);
   const out = [];
-  for (const c of chans) {
+  const res = await Promise.allSettled(chans.map(async c => {
     const pages = Math.max(1, Math.min(4, Math.ceil(c.length / 40)));
     const r = await fetch(`https://api.are.na/v2/channels/${encodeURIComponent(c.slug)}/contents?per=40&page=${1 + Math.floor(Math.random() * pages)}`);
-    if (!r.ok) continue;
-    for (const b of ((await r.json()).contents || [])) {
+    return r.ok ? { c, items: (await r.json()).contents || [] } : { c, items: [] };
+  }));
+  for (const x of res) {
+    if (x.status !== 'fulfilled') continue;
+    for (const b of x.value.items) {
       const u = b.class === 'Image' && b.image && (b.image.display || b.image.large || b.image.original)?.url;
-      if (u && !seen.has('a' + b.id)) { seen.add('a' + b.id); out.push({ id: 'a' + b.id, img: u, title: b.title || '', by: c.title || '', link: `https://www.are.na/block/${b.id}` }); }
+      if (u && !seen.has('a' + b.id)) { seen.add('a' + b.id); out.push({ id: 'a' + b.id, img: u, title: b.title || '', by: x.value.c.title || '', link: `https://www.are.na/block/${b.id}` }); }
     }
-    if (out.length >= 25) break;
   }
   return shuffle(out);
 }
@@ -257,7 +259,7 @@ async function loadQueue() {
     const items = p.mode === 'image' ? await fetchImages(p.topic.q) : await fetchSongs(p.topic.q);
     if (sess) { sess.queue.push(...items); if (!sess.cur) sess.cur = sess.queue.shift() || null; }
     if (sess && !items.length) sess.err = '이 주제로는 더 찾지 못했어요';
-  } catch (e) { if (sess) sess.err = '불러오지 못했어요. 인터넷 연결을 확인해 주세요'; }
+  } catch (e) { console.warn('load', e); if (sess) sess.err = '불러오지 못했어요. 잠시 후 다시 시도해 주세요'; }
   if (sess) { sess.loading = false; if (screen === 'session') render(); }
 }
 function next() {
