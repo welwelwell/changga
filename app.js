@@ -54,6 +54,7 @@ const I = {
   bus: '<svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="3" width="16" height="15" rx="3"/><path d="M4 11h16M8 18v2M16 18v2"/></svg>',
   phones: '<svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 15v-3a8 8 0 0 1 16 0v3"/><rect x="3" y="14" width="4" height="6" rx="1.5"/><rect x="17" y="14" width="4" height="6" rx="1.5"/></svg>',
   play: '<svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 5l12 7-12 7z"/></svg>',
+  menu: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>',
   pause: '<svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>'
 };
 
@@ -176,7 +177,7 @@ function custom() {
 /* ---------- 세션 ---------- */
 function startSession(p) {
   sess = { id: Date.now(), start: Date.now(), minutes: draft.minutes, parts: p.parts, idx: 0, partStart: Date.now(),
-    queue: [], cur: null, loading: false, count: 0, likes: 0, history: [], warned: 0, err: '' };
+    queue: [], cur: null, loading: false, count: 0, likes: 0, history: [], warned: 0, err: '', ear: !!draft.ear, nopeRun: 0 };
   S.sessions.push({ id: sess.id, start: sess.start, minutes: sess.minutes, topics: p.parts.map(x => x.topic.label), count: 0, likes: 0 });
   save(); go('session'); loadQueue();
   clearInterval(timer); timer = setInterval(tick, 5000);
@@ -202,7 +203,7 @@ function showAlert() {
 function endSession(msg) {
   if (!sess) return go('home');
   const rec = S.sessions.find(s => s.id === sess.id); if (rec) { rec.count = sess.count; rec.likes = sess.likes; rec.end = Date.now(); }
-  save(); clearInterval(timer); stopAudio(); document.querySelector('.alert')?.remove();
+  save(); clearInterval(timer); stopAudio(); closeSheet(); document.querySelectorAll('.alert').forEach(x => x.remove());
   sess = null; toast(msg || '저장했어요'); go('home');
 }
 
@@ -275,6 +276,8 @@ function decide(v) {
     img: c.img || c.art, title: c.title, artist: c.artist, link: c.link };
   S.swipes.push(rec); sess.history.push(c); sess.count++; if (v === 'like' || v === 'super') sess.likes++;
   sess.tags = []; save();
+  sess.nopeRun = v === 'nope' ? sess.nopeRun + 1 : 0;
+  if (sess.nopeRun >= 5) { sess.nopeRun = 0; setTimeout(nudge, 350); }
   if (p.mode === 'music') stopAudio();
   const card = document.querySelector('.swcard');
   if (card) { const dx = v === 'like' ? 500 : v === 'nope' ? -500 : 0, dy = v === 'super' ? -700 : v === 'skip' ? 700 : 0;
@@ -296,10 +299,53 @@ function toggleAudio() {
   audio.play().then(render).catch(() => toast('재생을 시작하지 못했어요'));
 }
 
+function suggestions(mode, n = 3) {
+  const cur = part().topic.label;
+  return shuffle(mode === 'image' ? IMG_TOPICS : MUSIC_TOPICS).filter(t => t.label !== cur).slice(0, n);
+}
+function switchTo(mode, topic) {
+  const el = Math.min(sess.minutes - 1, (Date.now() - sess.start) / 60000);
+  const kept = []; let acc = 0;
+  for (const p of sess.parts) { if (acc >= el) break; const m = Math.min(p.min, el - acc); if (m > 0) kept.push({ ...p, min: m }); acc += p.min; }
+  kept.push({ mode, topic, min: sess.minutes - el });
+  sess.parts = kept; sess.idx = kept.length - 1; sess.queue = []; sess.cur = null; sess.err = ''; sess.nopeRun = 0;
+  stopAudio(); closeSheet(); document.querySelector('.alert.soft')?.remove();
+  const rec = S.sessions.find(s => s.id === sess.id); if (rec && !rec.topics.includes(topic.label)) { rec.topics.push(topic.label); save(); }
+  toast(`${topic.label}(으)로 바꿨어요 · 기록은 그대로예요`); render(); loadQueue();
+}
+function topicBtns(list, mode) {
+  return list.map(t => `<button class="chip" data-swm="${mode}" data-swq="${esc(t.q)}" data-swl="${esc(t.label)}">${esc(t.label)}</button>`).join('');
+}
+function closeSheet() { document.querySelector('.sheet-wrap')?.remove(); }
+function openSheet() {
+  closeSheet();
+  const p = part(), el = (Date.now() - sess.start) / 60000, other = p.mode === 'image' ? 'music' : 'image';
+  const w = document.createElement('div'); w.className = 'sheet-wrap';
+  w.innerHTML = `<div class="sheet-bg" data-act="closesheet"></div>
+  <section class="sheet" role="dialog" aria-label="세션 메뉴">
+    <div class="grab"></div>
+    <div class="row between"><span><b style="font-size:17px">${esc(p.topic.label)}</b><br><span class="sub">${p.mode === 'image' ? '이미지' : '음악'} · ${Math.max(0, Math.ceil(sess.minutes - el))}분 남음 · 지금까지 ${sess.count}개</span></span>
+      <button class="icon-btn" data-act="closesheet" aria-label="닫기">${I.x.replace(/26/g, '18')}</button></div>
+    <div><h3 class="sheet-h">추천 주제로 바꾸기</h3><div class="chips">${topicBtns(suggestions(p.mode), p.mode)}</div></div>
+    ${sess.ear ? `<div><h3 class="sheet-h">${other === 'music' ? '음악' : '이미지'}으로 바꾸기</h3><div class="chips">${topicBtns(shuffle(other === 'image' ? IMG_TOPICS : MUSIC_TOPICS).slice(0, 3), other)}</div></div>` : ''}
+    <div><h3 class="sheet-h">직접 입력</h3><div class="row"><input class="field" id="swtopic" placeholder="${p.mode === 'image' ? '예: wabi sabi, 카페' : '예: french pop'}" style="height:48px"><button class="pill" data-act="swcustom" style="background:var(--lime);color:#0E0F12;height:48px;flex:none">시작</button></div></div>
+    <p class="tiny" style="margin:0">바꿔도 지금까지 고른 기록과 남은 시간, 도착 알림은 그대로예요.</p>
+    <button class="btn ghost" data-act="stop" style="height:52px;color:#FFB3B3">그만하고 저장하기</button>
+  </section>`;
+  document.body.appendChild(w);
+}
+function nudge() {
+  if (!sess) return;
+  document.querySelector('.alert.soft')?.remove();
+  const a = document.createElement('section'); a.className = 'alert soft'; a.setAttribute('role', 'status');
+  a.innerHTML = `<div class="row between"><b style="font-size:15px">이 주제는 안 맞나 봐요. 바꿔볼까요?</b><button class="tiny" data-act="closenudge" style="height:32px;padding:0 6px">닫기</button></div>
+    <div class="chips">${topicBtns(suggestions(part().mode), part().mode)}</div>`;
+  document.body.appendChild(a);
+}
 function sessionTop() {
   const p = part(), el = (Date.now() - sess.start) / 60000;
   return `<div class="topbar" style="--accent:${ACCENT[p.mode]}">
-    <button class="pill" data-act="stop">${I.stop}그만</button>
+    <button class="pill" data-act="menu" aria-label="세션 메뉴">${I.menu}메뉴</button>
     <div class="grow" style="display:flex;flex-direction:column;gap:5px"><div class="row between tiny" style="font-size:11px;color:var(--sub)"><span>${esc(p.topic.label)}</span><span id="tleft">${Math.max(0, Math.ceil(sess.minutes - el))}분 남음</span></div>
       <div class="prog"><i style="width:${Math.min(100, el / sess.minutes * 100)}%"></i></div></div>
     <button class="icon-btn" data-act="arrive" aria-label="도착">${I.flag}</button></div>`;
@@ -410,7 +456,7 @@ document.addEventListener('pointerdown', e => {
 ['pointerup', 'pointercancel', 'pointerleave'].forEach(ev => document.addEventListener(ev, () => { if (pressT && pressT !== 'fired') clearTimeout(pressT); }));
 
 document.addEventListener('click', e => {
-  const b = e.target.closest('button,[data-go]'); if (!b) return;
+  const b = e.target.closest('button,[data-go],[data-act]'); if (!b) return;
   const d = b.dataset;
   if (d.tag) { if (pressT === 'fired') { pressT = null; return; } sess.tags = sess.tags || []; const i = sess.tags.indexOf(d.tag); i < 0 ? sess.tags.push(d.tag) : sess.tags.splice(i, 1); b.setAttribute('aria-pressed', i < 0); return; }
   if (d.go) return go(d.go);
@@ -420,6 +466,7 @@ document.addEventListener('click', e => {
   if (d.cmode) { draft.cmode = d.cmode; return render(); }
   if (d.ct) { const f = document.getElementById('ctopic'); if (f) f.value = d.ct; return; }
   if (d.map) { S.settings.map = d.map; save(); return render(); }
+  if (d.swm) return switchTo(d.swm, { label: d.swl, q: d.swq });
   if (d.v) return decide(d.v);
   switch (d.act) {
     case 'board': draft = {}; return go('checkin1');
@@ -428,7 +475,11 @@ document.addEventListener('click', e => {
     case 'start': return startSession(draft.plans[draft.sel]);
     case 'cstart': { const q = (document.getElementById('ctopic')?.value || '').trim(); if (!q) return toast('주제를 입력해 주세요');
       const mode = draft.cmode || 'image'; return startSession({ parts: [{ mode, topic: { label: q, q }, min: draft.minutes }] }); }
-    case 'stop': return endSession('그만! 지금까지 고른 건 저장했어요');
+    case 'stop': closeSheet(); return endSession('여기까지 저장했어요');
+    case 'menu': return openSheet();
+    case 'closesheet': return closeSheet();
+    case 'closenudge': return document.querySelector('.alert.soft')?.remove();
+    case 'swcustom': { const q = (document.getElementById('swtopic')?.value || '').trim(); if (!q) return toast('주제를 입력해 주세요'); return switchTo(part().mode, { label: q, q }); }
     case 'arrive': return endSession('도착! 오늘 기록을 저장했어요');
     case 'dismiss': return document.querySelector('.alert')?.remove();
     case 'undo': return undo();
@@ -447,7 +498,7 @@ document.addEventListener('input', e => {
   if (e.target.id === 'ctopic') draft.ctopic = e.target.value;
 });
 document.addEventListener('keydown', e => {
-  if (screen !== 'session' || !sess?.cur || e.target.tagName === 'INPUT') return;
+  if (screen !== 'session' || !sess?.cur || e.target.tagName === 'INPUT' || document.querySelector('.sheet-wrap')) return;
   const m = { ArrowRight: 'like', ArrowLeft: 'nope', ArrowUp: 'super', ArrowDown: 'skip' }[e.key];
   if (m && !(part().mode === 'music' && (m === 'super' || m === 'skip'))) { e.preventDefault(); decide(m); }
 });
