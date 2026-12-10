@@ -209,15 +209,21 @@ function endSession(msg) {
 /* 이미지: Are.na */
 async function fetchImages(q) {
   const seen = new Set(S.swipes.filter(s => s.mode === 'image').map(s => s.id));
-  const pg = 1 + Math.floor(Math.random() * 3);
-  const r = await fetch(`https://api.are.na/v2/search/blocks?q=${encodeURIComponent(q)}&per=40&page=${pg}`);
-  if (!r.ok) throw new Error('arena ' + r.status);
-  const d = await r.json();
-  return shuffle((d.blocks || []).filter(b => b.class === 'Image' && b.image && !seen.has('a' + b.id)).map(b => ({
-    id: 'a' + b.id, img: (b.image.display || b.image.large || b.image.original).url,
-    title: b.title || '', by: b.user?.username || b.connected_by_username || '',
-    link: `https://www.are.na/block/${b.id}`
-  })));
+  const sr = await fetch(`https://api.are.na/v2/search/channels?q=${encodeURIComponent(q)}&per=15`);
+  if (!sr.ok) throw new Error('arena ' + sr.status);
+  const chans = shuffle(((await sr.json()).channels || []).filter(c => (c.length || 0) >= 12 && c.status !== 'private')).slice(0, 4);
+  const out = [];
+  for (const c of chans) {
+    const pages = Math.max(1, Math.min(4, Math.ceil(c.length / 40)));
+    const r = await fetch(`https://api.are.na/v2/channels/${encodeURIComponent(c.slug)}/contents?per=40&page=${1 + Math.floor(Math.random() * pages)}`);
+    if (!r.ok) continue;
+    for (const b of ((await r.json()).contents || [])) {
+      const u = b.class === 'Image' && b.image && (b.image.display || b.image.large || b.image.original)?.url;
+      if (u && !seen.has('a' + b.id)) { seen.add('a' + b.id); out.push({ id: 'a' + b.id, img: u, title: b.title || '', by: c.title || '', link: `https://www.are.na/block/${b.id}` }); }
+    }
+    if (out.length >= 25) break;
+  }
+  return shuffle(out);
 }
 /* 음악: iTunes (JSONP) */
 function jsonp(url) {
@@ -233,7 +239,7 @@ function jsonp(url) {
 const HANGUL = /[가-힣]/;
 async function fetchSongs(q) {
   const seen = new Set(S.swipes.filter(s => s.mode === 'music').map(s => s.id));
-  const d = await jsonp(`https://itunes.apple.com/search?term=${encodeURIComponent(q)}&media=music&entity=song&limit=50&country=KR`);
+  const d = await jsonp(`https://itunes.apple.com/search?term=${encodeURIComponent(q)}&media=music&entity=song&limit=50`);
   return shuffle((d.results || []).filter(t => t.previewUrl && !seen.has('i' + t.trackId)).filter(t => {
     const g = (t.primaryGenreName || '').toLowerCase();
     const krHipRnb = (g.includes('hip-hop') || g.includes('rap') || g.includes('r&b')) && (HANGUL.test(t.artistName + t.trackName) || g.includes('k-'));
