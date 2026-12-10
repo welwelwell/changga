@@ -266,6 +266,7 @@ function next() {
   sess.cur = sess.queue.shift() || null;
   if (sess.queue.length < 5) loadQueue();
   render();
+  if (sess.auto && part().mode === 'music' && sess.cur) toggleAudio();
 }
 function decide(v) {
   if (!sess?.cur) return;
@@ -289,7 +290,8 @@ function undo() {
 function stopAudio() { if (audio) { audio.pause(); audio = null; } }
 function toggleAudio() {
   const c = sess?.cur; if (!c?.preview) return;
-  if (audio && !audio.paused) { audio.pause(); render(); return; }
+  if (audio && !audio.paused) { audio.pause(); sess.auto = false; render(); return; }
+  sess.auto = true;
   if (!audio || audio.src !== c.preview) { stopAudio(); audio = new Audio(c.preview); audio.addEventListener('timeupdate', () => { const b = document.getElementById('aprog'); if (b && audio) b.style.width = (audio.currentTime / 30 * 100) + '%'; }); audio.addEventListener('ended', render); }
   audio.play().then(render).catch(() => toast('재생을 시작하지 못했어요'));
 }

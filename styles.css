@@ -38,6 +38,8 @@ a{color:inherit;text-decoration:none}
 .chip{height:40px;padding:0 14px;border-radius:20px;border:1px solid rgba(255,255,255,.14);font-size:14px;display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
 .chip[aria-pressed=true]{border-color:var(--lime);background:rgba(200,241,105,.12);color:var(--lime);font-weight:700}
 .chips{display:flex;flex-wrap:wrap;gap:6px}
+.chips .chip{flex:none}
+.chips::-webkit-scrollbar{display:none}
 .bottom{margin-top:auto;display:flex;flex-direction:column;gap:10px}
 .dot{width:8px;height:8px;border-radius:4px;display:inline-block;flex:none}
 
