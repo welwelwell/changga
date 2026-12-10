@@ -7,10 +7,24 @@ const pick = a => a[Math.floor(Math.random() * a.length)];
 const shuffle = a => { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
 
 /* ---------- 저장소 (폰 안에만 저장) ---------- */
-const blank = () => ({ swipes: [], sessions: [], vocab: {}, settings: { map: 'kakao', kakaoKey: '' } });
+const blank = () => ({ swipes: [], sessions: [], vocab: {}, shown: [], topicUse: {}, settings: { map: 'kakao', kakaoKey: '' } });
 let S;
 try { S = Object.assign(blank(), JSON.parse(localStorage.getItem(KEY) || '{}')); } catch { S = blank(); }
-const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch {} };
+const save = () => { try { if (S.shown.length > 8000) S.shown = S.shown.slice(-6000); localStorage.setItem(KEY, JSON.stringify(S)); } catch {} };
+/* 한 번 본 건 다시 안 나오게: id + 이미지 주소 + 곡(제목|가수) 기준 */
+const imgKey = u => String(u || '').split('?')[0].slice(-80);
+const songKey = (t, a) => (String(t || '') + '|' + String(a || '')).toLowerCase().replace(/\s*[\(\[].*?[\)\]]/g, '').trim();
+let SEEN = null;
+function seenSet() {
+  if (SEEN) return SEEN;
+  SEEN = new Set(S.shown);
+  for (const r of S.swipes) { SEEN.add(r.id); if (r.mode === 'image') SEEN.add(imgKey(r.img)); else SEEN.add(songKey(r.title, r.artist)); }
+  return SEEN;
+}
+function markShown(c, mode) {
+  const ks = [c.id, mode === 'image' ? imgKey(c.img) : songKey(c.title, c.artist)];
+  const set = seenSet(); for (const k of ks) if (!set.has(k)) { set.add(k); S.shown.push(k); }
+}
 
 /* ---------- 콘텐츠 정의 ---------- */
 const IMG_TOPICS = [
@@ -124,10 +138,29 @@ function checkin2() {
   </section>`;
 }
 
+/* ---------- 주제: 고정 목록 + 내 좋아요에서 계속 늘어나는 주제 ---------- */
+function discovered(mode) {
+  const likes = S.swipes.filter(r => r.mode === mode && (r.v === 'like' || r.v === 'super')).slice(-200);
+  const cnt = {};
+  for (const r of likes) { const k = mode === 'image' ? r.by : r.artist; if (k && k.length < 40) cnt[k] = (cnt[k] || 0) + 1; }
+  return Object.entries(cnt).sort((a, b) => b[1] - a[1]).slice(0, 12)
+    .map(([k]) => ({ label: mode === 'image' ? k : `${k} 결의 노래`, q: k, found: true }));
+}
+function markTopic(t, dry) { S.topicUse[t.label] = dry ? Date.now() + 7 * 864e5 : Date.now(); save(); }
+function topicPool(mode) {
+  const base = mode === 'image' ? IMG_TOPICS : MUSIC_TOPICS;
+  const all = [...discovered(mode), ...base].filter((t, i, a) => a.findIndex(x => x.label === t.label) === i);
+  const used = t => S.topicUse[t.label] || 0;
+  // 오래 안 한 주제 먼저, 같은 조건이면 무작위. 발견한 주제는 하나 이상 앞쪽에 섞기
+  const sorted = shuffle(all).sort((a, b) => used(a) - used(b));
+  const f = sorted.find(t => t.found && used(t) < Date.now());
+  return f ? [f, ...sorted.filter(t => t !== f)] : sorted;
+}
+
 /* ---------- 세션 카드 ---------- */
 function makePlans() {
   const m = draft.minutes, ear = draft.ear, plans = [];
-  const imgs = shuffle(IMG_TOPICS), mus = shuffle(MUSIC_TOPICS);
+  const imgs = topicPool('image'), mus = topicPool('music');
   if (ear && m >= 40) {
     const a = Math.round(m * 0.65);
     plans.push({ parts: [{ mode: 'image', topic: imgs[0], min: a }, { mode: 'music', topic: mus[0], min: m - a }] });
@@ -146,7 +179,7 @@ function planCard(p, i) {
   const x = p.parts[0], c = ACCENT[x.mode];
   return `<button class="choice" data-sel="${i}" aria-pressed="${on}">
     <span class="badge" style="background:color-mix(in srgb, ${c} 15%, transparent);color:${c}">${x.mode === 'image' ? '▦' : '♪'}</span>
-    <span class="grow"><span style="display:block;font-size:12px;font-weight:700;color:${c}">${x.mode === 'image' ? '고르기 · 이미지' : '고르기 · 음악'}</span>
+    <span class="grow"><span style="display:block;font-size:12px;font-weight:700;color:${c}">${x.mode === 'image' ? '고르기 · 이미지' : '고르기 · 음악'}${x.topic.found ? ' · 내 취향에서 발견' : ''}</span>
     <span style="display:block;font-size:17px;font-weight:800">${esc(x.topic.label)}</span></span><span class="tiny">${x.min}분</span></button>`;
 }
 function plan() {
@@ -169,7 +202,7 @@ function custom() {
     <h2 class="h2">주제는요?</h2>
     <input class="field" id="ctopic" placeholder="${mode === 'image' ? '예: wabi sabi, brutalism, 카페' : '예: french pop, 90s rnb'}" value="${esc(draft.ctopic || '')}">
     <p class="tiny" style="margin:-8px 0 0">이미지는 영어로 쓰면 결과가 더 풍부해요</p>
-    <div class="chips">${(mode === 'image' ? IMG_TOPICS : MUSIC_TOPICS).slice(0, 8).map(t => `<button class="chip" data-ct="${esc(t.q)}">${esc(t.label)}</button>`).join('')}</div>
+    <div class="chips">${topicPool(mode).slice(0, 8).map(t => `<button class="chip" data-ct="${esc(t.q)}">${esc(t.label)}</button>`).join('')}</div>
     <div class="bottom"><button class="btn primary" data-act="cstart">${draft.minutes}분 시작하기</button></div>
   </section>`;
 }
@@ -179,6 +212,7 @@ function startSession(p) {
   sess = { id: Date.now(), start: Date.now(), minutes: draft.minutes, parts: p.parts, idx: 0, partStart: Date.now(),
     queue: [], cur: null, loading: false, count: 0, likes: 0, history: [], warned: 0, err: '', ear: !!draft.ear, nopeRun: 0 };
   S.sessions.push({ id: sess.id, start: sess.start, minutes: sess.minutes, topics: p.parts.map(x => x.topic.label), count: 0, likes: 0 });
+  p.parts.forEach(x => markTopic(x.topic));
   save(); go('session'); loadQueue();
   clearInterval(timer); timer = setInterval(tick, 5000);
 }
@@ -209,7 +243,7 @@ function endSession(msg) {
 
 /* 이미지: Are.na */
 async function fetchImages(q) {
-  const seen = new Set(S.swipes.filter(s => s.mode === 'image').map(s => s.id));
+  const seen = seenSet(), local = new Set();
   const sr = await fetch(`https://api.are.na/v2/search/channels?q=${encodeURIComponent(q)}&per=15`);
   if (!sr.ok) throw new Error('arena ' + sr.status);
   const chans = shuffle(((await sr.json()).channels || []).filter(c => (c.length || 0) >= 8 && c.status !== 'private')).slice(0, 5);
@@ -223,7 +257,7 @@ async function fetchImages(q) {
     if (x.status !== 'fulfilled') continue;
     for (const b of x.value.items) {
       const u = b.class === 'Image' && b.image && (b.image.display || b.image.large || b.image.original)?.url;
-      if (u && !seen.has('a' + b.id)) { seen.add('a' + b.id); out.push({ id: 'a' + b.id, img: u, title: b.title || '', by: x.value.c.title || '', link: `https://www.are.na/block/${b.id}` }); }
+      if (u && !seen.has('a' + b.id) && !seen.has(imgKey(u)) && !local.has(imgKey(u))) { local.add(imgKey(u)); out.push({ id: 'a' + b.id, img: u, title: b.title || '', by: x.value.c.title || '', link: `https://www.are.na/block/${b.id}` }); }
     }
   }
   return shuffle(out);
@@ -241,9 +275,9 @@ function jsonp(url) {
 }
 const HANGUL = /[가-힣]/;
 async function fetchSongs(q) {
-  const seen = new Set(S.swipes.filter(s => s.mode === 'music').map(s => s.id));
-  const d = await jsonp(`https://itunes.apple.com/search?term=${encodeURIComponent(q)}&media=music&entity=song&limit=50`);
-  return shuffle((d.results || []).filter(t => t.previewUrl && !seen.has('i' + t.trackId)).filter(t => {
+  const seen = seenSet(), local = new Set();
+  const d = await jsonp(`https://itunes.apple.com/search?term=${encodeURIComponent(q)}&media=music&entity=song&limit=200`);
+  return shuffle((d.results || []).filter(t => { const k = songKey(t.trackName, t.artistName); if (!t.previewUrl || seen.has('i' + t.trackId) || seen.has(k) || local.has(k)) return false; local.add(k); return true; }).filter(t => {
     const g = (t.primaryGenreName || '').toLowerCase();
     const krHipRnb = (g.includes('hip-hop') || g.includes('rap') || g.includes('r&b')) && (HANGUL.test(t.artistName + t.trackName) || g.includes('k-'));
     return !krHipRnb;
@@ -258,13 +292,14 @@ async function loadQueue() {
   const p = part(); sess.loading = true; sess.err = '';
   try {
     const items = p.mode === 'image' ? await fetchImages(p.topic.q) : await fetchSongs(p.topic.q);
-    if (sess) { sess.queue.push(...items); if (!sess.cur) sess.cur = sess.queue.shift() || null; }
-    if (sess && !items.length) sess.err = '이 주제로는 더 찾지 못했어요';
+    if (sess) { sess.queue.push(...items); if (!sess.cur) { sess.cur = sess.queue.shift() || null; if (sess.cur) { markShown(sess.cur, p.mode); save(); } } }
+    if (sess && !items.length && !sess.cur) { sess.err = '이 주제에서 새로 볼 게 다 떨어졌어요. 메뉴에서 다른 주제로 바꿔보세요'; markTopic(p.topic, true); }
   } catch (e) { console.warn('load', e); if (sess) sess.err = '불러오지 못했어요. 잠시 후 다시 시도해 주세요'; }
   if (sess) { sess.loading = false; if (screen === 'session') render(); }
 }
 function next() {
   sess.cur = sess.queue.shift() || null;
+  if (sess.cur) { markShown(sess.cur, part().mode); save(); }
   if (sess.queue.length < 5) loadQueue();
   render();
   if (sess.auto && part().mode === 'music' && sess.cur) toggleAudio();
@@ -273,7 +308,7 @@ function decide(v) {
   if (!sess?.cur) return;
   const p = part(), c = sess.cur;
   const rec = { id: c.id, mode: p.mode, v, topic: p.topic.label, ts: Date.now(), tags: sess.tags || [],
-    img: c.img || c.art, title: c.title, artist: c.artist, link: c.link };
+    img: c.img || c.art, title: c.title, artist: c.artist, link: c.link, by: c.by || '', genre: c.genre || '' };
   S.swipes.push(rec); sess.history.push(c); sess.count++; if (v === 'like' || v === 'super') sess.likes++;
   sess.tags = []; save();
   sess.nopeRun = v === 'nope' ? sess.nopeRun + 1 : 0;
@@ -300,14 +335,15 @@ function toggleAudio() {
 }
 
 function suggestions(mode, n = 3) {
-  const cur = part().topic.label;
-  return shuffle(mode === 'image' ? IMG_TOPICS : MUSIC_TOPICS).filter(t => t.label !== cur).slice(0, n);
+  const cur = sess ? part().topic.label : '';
+  return topicPool(mode).filter(t => t.label !== cur).slice(0, n);
 }
 function switchTo(mode, topic) {
   const el = Math.min(sess.minutes - 1, (Date.now() - sess.start) / 60000);
   const kept = []; let acc = 0;
   for (const p of sess.parts) { if (acc >= el) break; const m = Math.min(p.min, el - acc); if (m > 0) kept.push({ ...p, min: m }); acc += p.min; }
   kept.push({ mode, topic, min: sess.minutes - el });
+  markTopic(topic);
   sess.parts = kept; sess.idx = kept.length - 1; sess.queue = []; sess.cur = null; sess.err = ''; sess.nopeRun = 0;
   stopAudio(); closeSheet(); document.querySelector('.alert.soft')?.remove();
   const rec = S.sessions.find(s => s.id === sess.id); if (rec && !rec.topics.includes(topic.label)) { rec.topics.push(topic.label); save(); }
@@ -327,7 +363,7 @@ function openSheet() {
     <div class="row between"><span><b style="font-size:17px">${esc(p.topic.label)}</b><br><span class="sub">${p.mode === 'image' ? '이미지' : '음악'} · ${Math.max(0, Math.ceil(sess.minutes - el))}분 남음 · 지금까지 ${sess.count}개</span></span>
       <button class="icon-btn" data-act="closesheet" aria-label="닫기">${I.x.replace(/26/g, '18')}</button></div>
     <div><h3 class="sheet-h">추천 주제로 바꾸기</h3><div class="chips">${topicBtns(suggestions(p.mode), p.mode)}</div></div>
-    ${sess.ear ? `<div><h3 class="sheet-h">${other === 'music' ? '음악' : '이미지'}으로 바꾸기</h3><div class="chips">${topicBtns(shuffle(other === 'image' ? IMG_TOPICS : MUSIC_TOPICS).slice(0, 3), other)}</div></div>` : ''}
+    ${sess.ear ? `<div><h3 class="sheet-h">${other === 'music' ? '음악' : '이미지'}으로 바꾸기</h3><div class="chips">${topicBtns(topicPool(other).slice(0, 3), other)}</div></div>` : ''}
     <div><h3 class="sheet-h">직접 입력</h3><div class="row"><input class="field" id="swtopic" placeholder="${p.mode === 'image' ? '예: wabi sabi, 카페' : '예: french pop'}" style="height:48px"><button class="pill" data-act="swcustom" style="background:var(--lime);color:#0E0F12;height:48px;flex:none">시작</button></div></div>
     <p class="tiny" style="margin:0">바꿔도 지금까지 고른 기록과 남은 시간, 도착 알림은 그대로예요.</p>
     <button class="btn ghost" data-act="stop" style="height:52px;color:#FFB3B3">그만하고 저장하기</button>
@@ -489,7 +525,7 @@ document.addEventListener('click', e => {
       const blob = new Blob([JSON.stringify(S, (k, v) => k === 'kakaoKey' ? undefined : v, 2)], { type: 'application/json' });
       const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `changga-${new Date().toLocaleDateString('sv')}.json`; a.click(); return;
     }
-    case 'reset': if (b.dataset.sure) { const k = S.settings; S = blank(); S.settings = k; save(); toast('기록을 지웠어요'); return go('home'); }
+    case 'reset': if (b.dataset.sure) { const k = S.settings; S = blank(); S.settings = k; SEEN = null; save(); toast('기록을 지웠어요'); return go('home'); }
       b.dataset.sure = 1; b.textContent = '한 번 더 누르면 지워져요'; return;
   }
 });
